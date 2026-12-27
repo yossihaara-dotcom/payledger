@@ -1,0 +1,336 @@
+openapi: 3.1.0
+info:
+  title: PayLedger API
+  version: 1.0.0
+  description: >
+    Double-entry wallet ledger, idempotent transfers, HMAC webhooks,
+    transactional outbox relay, and DLQ replay API.
+servers:
+  - url: http://localhost:8080
+    description: Local dev server
+
+paths:
+  /api/v1/accounts:
+    post:
+      tags: [Accounts]
+      summary: Mở tài khoản sổ cái / ví mới
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAccountRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+        '422':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/accounts/{accountId}:
+    get:
+      tags: [Accounts]
+      summary: Lấy thông tin & số dư hiện tại của ví
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/accounts/{accountId}/entries:
+    get:
+      tags: [Accounts]
+      summary: Sao kê lịch sử biến động (Keyset / Cursor Pagination)
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque base64 cursor returned from nextCursor
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalLineCursorPage'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/deposits:
+    post:
+      tags: [Transfers]
+      summary: Nạp tiền vào ví người dùng (EXTERNAL_SETTLEMENT -> USER_WALLET)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositRequest'
+      responses:
+        '201':
+          description: Created (or replayed idempotent result)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferResponse'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+        '422':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/transfers:
+    post:
+      tags: [Transfers]
+      summary: Chuyển tiền nội bộ giữa 2 ví (chống deadlock & overspending)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+      responses:
+        '201':
+          description: Created (or replayed idempotent result)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferResponse'
+        '409':
+          description: Conflict (in-flight duplicate or insufficient funds)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/transfers/{entryId}/refund:
+    post:
+      tags: [Transfers]
+      summary: Hoàn tiền bằng bút toán đảo chiều bất biến (Reversal Entry)
+      parameters:
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Reversal entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferResponse'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/webhooks/inbound/{provider}:
+    post:
+      tags: [Webhooks]
+      summary: Nhận payment webhook có xác thực HMAC-SHA256
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, example: mockpay }
+        - name: X-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboundWebhookPayload'
+      responses:
+        '200':
+          description: Accepted or safely deduplicated
+        '401':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/outbox/dead-letters:
+    get:
+      tags: [Outbox]
+      summary: Danh sách event bị kẹt DLQ (status = DEAD)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/outbox/{eventId}/replay:
+    post:
+      tags: [Outbox]
+      summary: Replay lại 1 event từ DLQ về hàng đợi PENDING
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Queued for retry
+        '404':
+          $ref: '#/components/responses/ProblemError'
+
+  /api/v1/ledger/reconcile:
+    get:
+      tags: [Ledger]
+      summary: Kiểm toán bất biến SUM(DEBIT) == SUM(CREDIT) & đối chiếu số dư
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileResponse'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated stable key per intent (retained >= 30 days)
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+
+  responses:
+    ProblemError:
+      description: RFC 7807 Problem Detail error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+
+  schemas:
+    CreateAccountRequest:
+      type: object
+      required: [code, ownerId, accountType]
+      properties:
+        code: { type: string, maxLength: 64 }
+        ownerId: { type: string, maxLength: 64 }
+        accountType: { type: string, enum: [USER_WALLET] }
+        currency: { type: string, default: VND, minLength: 3, maxLength: 3 }
+
+    AccountResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        ownerId: { type: string }
+        accountType: { type: string }
+        currency: { type: string }
+        status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+        balanceMinor: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+
+    DepositRequest:
+      type: object
+      required: [accountId, amountMinor]
+      properties:
+        accountId: { type: integer, format: int64 }
+        amountMinor: { type: integer, format: int64, minimum: 1 }
+        description: { type: string, maxLength: 300 }
+
+    TransferRequest:
+      type: object
+      required: [fromAccountId, toAccountId, amountMinor]
+      properties:
+        fromAccountId: { type: integer, format: int64 }
+        toAccountId: { type: integer, format: int64 }
+        amountMinor: { type: integer, format: int64, minimum: 1 }
+        feeMinor: { type: integer, format: int64, minimum: 0, default: 0 }
+        description: { type: string, maxLength: 300 }
+
+    TransferResponse:
+      type: object
+      properties:
+        entryId: { type: integer, format: int64 }
+        referenceCode: { type: string }
+        entryType: { type: string, enum: [DEPOSIT, TRANSFER, REFUND] }
+        amountMinor: { type: integer, format: int64 }
+        feeMinor: { type: integer, format: int64 }
+        status: { type: string, enum: [POSTED] }
+        createdAt: { type: string, format: date-time }
+
+    JournalLineItem:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        entryId: { type: integer, format: int64 }
+        direction: { type: string, enum: [DEBIT, CREDIT] }
+        amountMinor: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+
+    JournalLineCursorPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/JournalLineItem' }
+        nextCursor: { type: [string, 'null'] }
+        hasNext: { type: boolean }
+
+    InboundWebhookPayload:
+      type: object
+      required: [transactionId, accountId, amountMinor]
+      properties:
+        transactionId: { type: string, maxLength: 128 }
+        accountId: { type: integer, format: int64 }
+        amountMinor: { type: integer, format: int64, minimum: 1 }
+        description: { type: string, maxLength: 300 }
+
+    ReconcileResponse:
+      type: object
+      properties:
+        balanced: { type: boolean }
+        unbalancedEntryCount: { type: integer }
+        mismatchedAccountCount: { type: integer }
+        checkedAt: { type: string, format: date-time }
+
+    ProblemDetail:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string }
+        requestId: { type: string }
+        timestamp: { type: string, format: date-time }
