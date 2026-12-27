@@ -1,5 +1,11 @@
 # PayLedger
 
+[![PayLedger CI](https://github.com/yossihaara-dotcom/payledger/actions/workflows/ci.yml/badge.svg)](https://github.com/yossihaara-dotcom/payledger/actions/workflows/ci.yml)
+![Java 25](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)
+![Spring Boot 4.1.1](https://img.shields.io/badge/Spring%20Boot-4.1.1-6DB33F?logo=springboot&logoColor=white)
+![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4%20%7C%20MariaDB%2010.4-4479A1?logo=mysql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)
+
 **Double-Entry Wallet Ledger, Idempotent Transfers & Resilient Webhook Engine** built with **Java 25**, **Spring Boot 4.1.1**, **Flyway**, **ArchUnit**, and **MariaDB 10.4 / MySQL 8.4**.
 
 > Designed to prove production backend fundamentals — financial data integrity, concurrency safety, distributed-style reliability without heavy brokers, and measured SQL optimization on 120K+ rows.
